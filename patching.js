@@ -6,17 +6,88 @@
 // from `process.execPath`.
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
 const SENTINEL = 'SPRINGY-CURSOR-RUNTIME';
 const START = '<!-- !! SPRINGY-CURSOR-START !! -->';
 const END = '<!-- !! SPRINGY-CURSOR-END !! -->';
+const SCRIPT_FILENAME = 'springy-cursor.js';
+const EXTERNAL_TAG = `<script src="./${SCRIPT_FILENAME}"></script>`;
 const PRISTINE_SUFFIX = '.springy-pristine';
-const CSP_RE = /<meta\s+http-equiv="Content-Security-Policy"[\s\S]*?\/>/;
+const DEFAULT_STATE_DIR = path.join(os.homedir(), '.springy-cursor-state');
+const DEFAULT_OWNER_KEY = path.dirname(path.resolve(__dirname));
+
+let lastChecksumStatus = 'unavailable';
 
 function escapeRegExp(text) {
 	return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function scriptPathFor(file) {
+	return path.join(path.dirname(file), SCRIPT_FILENAME);
+}
+
+function stateDirPath() {
+	return process.env.SPRINGY_STATE_DIR || DEFAULT_STATE_DIR;
+}
+
+function stateFileFor(ownerKey = DEFAULT_OWNER_KEY) {
+	const resolvedOwner = path.resolve(ownerKey);
+	const hash = crypto.createHash('sha256').update(resolvedOwner).digest('hex').slice(0, 16);
+	return path.join(stateDirPath(), `${hash}.json`);
+}
+
+function getLastChecksumStatus() {
+	return lastChecksumStatus;
+}
+
+function loadRecordedAppRoot(ownerKey = DEFAULT_OWNER_KEY) {
+	try {
+		const raw = fs.readFileSync(stateFileFor(ownerKey), 'utf8');
+		const parsed = JSON.parse(raw);
+		if (parsed && typeof parsed.appRoot === 'string' && parsed.appRoot.length > 0) {
+			return parsed.appRoot;
+		}
+	} catch {
+		// missing or unreadable state file
+	}
+	return null;
+}
+
+function recordAppRoot(appRoot, ownerKey = DEFAULT_OWNER_KEY) {
+	if (!appRoot) return;
+	const resolvedOwner = path.resolve(ownerKey);
+	const resolvedApp = path.resolve(appRoot);
+	if (loadRecordedAppRoot(resolvedOwner) === resolvedApp) return;
+	const dir = stateDirPath();
+	const file = stateFileFor(resolvedOwner);
+	try {
+		fs.mkdirSync(dir, { recursive: true });
+		const tmpFile = `${file}.tmp.${process.pid}`;
+		fs.writeFileSync(tmpFile, JSON.stringify({ owner: resolvedOwner, appRoot: resolvedApp }, null, '\t'));
+		fs.renameSync(tmpFile, file);
+	} catch {
+		// read-only home directory should never break patching/unpatching
+	}
+}
+
+function forgetAppRoot(appRoot, ownerKey = DEFAULT_OWNER_KEY) {
+	if (!appRoot) return;
+	const resolvedOwner = path.resolve(ownerKey);
+	const resolvedApp = path.resolve(appRoot);
+	if (loadRecordedAppRoot(resolvedOwner) !== resolvedApp) return;
+	try {
+		fs.unlinkSync(stateFileFor(resolvedOwner));
+	} catch {
+		// already removed or unwritable
+	}
+	try {
+		fs.rmdirSync(stateDirPath());
+	} catch {
+		// directory not empty or already removed
+	}
 }
 
 function workbenchCandidates(appRoot) {
@@ -50,9 +121,10 @@ function pristinePath(file) {
 }
 
 // Keep one untouched copy of the original so a full restore is possible.
+// Returns true when backup exists, was created, or is not needed; false on write failure.
 function ensurePristine(file, html) {
 	const backup = pristinePath(file);
-	if (fs.existsSync(backup)) return;
+	if (fs.existsSync(backup)) return true;
 	const dir = path.dirname(file);
 	let source = null;
 	try {
@@ -63,61 +135,98 @@ function ensurePristine(file, html) {
 	if (source) {
 		const candidate = path.join(dir, source);
 		try {
-			if (!fs.readFileSync(candidate, 'utf8').includes(SENTINEL)) {
+			const candidateHtml = fs.readFileSync(candidate, 'utf8');
+			if (!candidateHtml.includes(SENTINEL) && !candidateHtml.includes(START)) {
 				fs.copyFileSync(candidate, backup);
-				return;
+				return true;
 			}
 		} catch {
 			// fall through to the plain copy below
 		}
 	}
-	if (!html.includes(SENTINEL) && !html.includes('VSCODE-CUSTOM-CSS-START')) {
-		fs.copyFileSync(file, backup);
+	if (!html.includes(SENTINEL) && !html.includes(START) && !html.includes('VSCODE-CUSTOM-CSS-START')) {
+		try {
+			fs.copyFileSync(file, backup);
+		} catch {
+			return false;
+		}
 	}
+	return true;
 }
 
 // VS Code verifies sha256 (base64, unpadded) of its own files at startup; a
 // patched workbench.html always mismatches, which raises the "installation
-// appears to be corrupt" notice. Rewrite that one entry instead.
+// appears to be corrupt" notice. Rewrite only the matching checksum values via
+// regex so the rest of product.json keeps its exact original formatting.
 function syncChecksum(appRoot) {
-	if (!appRoot) return 'unavailable';
+	if (!appRoot) {
+		lastChecksumStatus = 'unavailable';
+		return lastChecksumStatus;
+	}
 	const productPath = path.join(appRoot, 'product.json');
 	const candidates = workbenchCandidates(appRoot);
-	if (!candidates.length || !fs.existsSync(productPath)) return 'unavailable';
-
-	let product;
-	try {
-		product = JSON.parse(fs.readFileSync(productPath, 'utf8'));
-	} catch {
-		return 'unavailable';
+	if (!candidates.length || !fs.existsSync(productPath)) {
+		lastChecksumStatus = 'unavailable';
+		return lastChecksumStatus;
 	}
-	if (!product.checksums) return 'unavailable';
+
+	let prodText;
+	try {
+		prodText = fs.readFileSync(productPath, 'utf8');
+	} catch {
+		lastChecksumStatus = 'unavailable';
+		return lastChecksumStatus;
+	}
+	if (!prodText.includes('"checksums"')) {
+		lastChecksumStatus = 'unavailable';
+		return lastChecksumStatus;
+	}
 
 	const outDir = path.join(appRoot, 'out');
+	let nextText = prodText;
 	let changed = false;
 	for (const file of candidates) {
 		const rel = path.relative(outDir, file).split(path.sep).join('/');
-		if (!(rel in product.checksums)) continue;
-		const actual = hashOf(file);
-		if (product.checksums[rel] !== actual) {
-			product.checksums[rel] = actual;
+		const re = new RegExp(`("${escapeRegExp(rel)}"\\s*:\\s*")([^"]*)(")`);
+		const m = nextText.match(re);
+		if (!m) continue;
+		let actual;
+		try {
+			actual = hashOf(file);
+		} catch {
+			lastChecksumStatus = 'unavailable';
+			return lastChecksumStatus;
+		}
+		if (m[2] !== actual) {
+			nextText = nextText.replace(re, () => `${m[1]}${actual}${m[3]}`);
 			changed = true;
 		}
 	}
-	if (!changed) return 'ok';
+	if (!changed) {
+		lastChecksumStatus = 'ok';
+		return lastChecksumStatus;
+	}
 
 	try {
-		fs.writeFileSync(productPath, JSON.stringify(product, null, '\t'));
+		fs.writeFileSync(productPath, nextText);
 	} catch {
-		return 'unwritable';
+		lastChecksumStatus = 'unwritable';
+		return lastChecksumStatus;
 	}
-	return 'synced';
+	lastChecksumStatus = 'synced';
+	return lastChecksumStatus;
 }
 
 function isPatched(appRoot) {
-	return workbenchCandidates(appRoot).some((file) => {
+	const candidates = workbenchCandidates(appRoot);
+	if (!candidates.length) return false;
+	return candidates.every((file) => {
 		try {
-			return fs.readFileSync(file, 'utf8').includes(SENTINEL);
+			const html = fs.readFileSync(file, 'utf8');
+			if (html.includes(START) && html.includes(EXTERNAL_TAG)) {
+				return fs.existsSync(scriptPathFor(file));
+			}
+			return html.includes(SENTINEL);
 		} catch {
 			return false;
 		}
@@ -134,33 +243,80 @@ function patch(appRoot, scriptText) {
 	const body = String(scriptText).includes(SENTINEL) ? String(scriptText) : `// ${SENTINEL}\n${scriptText}`;
 
 	let result = 'unchanged';
+	let anyPatched = false;
 	for (const file of candidates) {
 		let html;
 		try {
 			html = fs.readFileSync(file, 'utf8');
 		} catch {
+			return 'unwritable';
+		}
+		if (!ensurePristine(file, html)) return 'unwritable';
+
+		const scriptFile = scriptPathFor(file);
+		let existingScript = null;
+		if (fs.existsSync(scriptFile)) {
+			try {
+				existingScript = fs.readFileSync(scriptFile, 'utf8');
+			} catch {
+				return 'unwritable';
+			}
+			// Never clobber an unrelated sidecar script that we do not own.
+			if (!existingScript.includes(SENTINEL)) {
+				return 'unwritable';
+			}
+		}
+		if (existingScript !== body) {
+			try {
+				fs.writeFileSync(scriptFile, body);
+				result = 'patched';
+			} catch {
+				return 'unwritable';
+			}
+		}
+
+		// Already externally patched: leave workbench.html untouched so any
+		// modifications made outside Springy's block after initial patching stay intact.
+		const hasExternal = html.includes(START) && html.includes(EXTERNAL_TAG);
+		if (hasExternal) {
+			anyPatched = true;
 			continue;
 		}
-		ensurePristine(file, html);
 
-		// Strip our own injection first, then drop the CSP meta tag: it sits in
-		// <head>, so removing it from the tail only would leave it in place and
-		// the inline script would never run.
-		const base = stripOwn(html).replace(CSP_RE, '');
-		const block = `${START}\n<script>${body}</script>\n${END}\n`;
+		// Migrate legacy inline patches (which stripped CSP) back to the pristine
+		// HTML when safe so the native Content-Security-Policy is restored.
+		const isLegacyInline = html.includes(SENTINEL) || html.includes(START);
+		const backup = pristinePath(file);
+		let base;
+		if (isLegacyInline && fs.existsSync(backup) && !html.includes('VSCODE-CUSTOM-CSS-START')) {
+			try {
+				base = fs.readFileSync(backup, 'utf8');
+			} catch {
+				base = stripOwn(html);
+			}
+		} else {
+			base = stripOwn(html);
+		}
+
+		// External same-origin scripts are allowed by `script-src 'self'`, so we
+		// keep VS Code's Content-Security-Policy meta tag completely intact.
+		const block = `${START}\n${EXTERNAL_TAG}\n${END}\n`;
 		const anchor = base.includes('</body>') ? base.lastIndexOf('</body>') : base.lastIndexOf('</head>');
 		if (anchor < 0) continue;
 		const next = base.slice(0, anchor) + block + base.slice(anchor);
-		if (next === html) continue;
 
-		try {
-			fs.writeFileSync(file, next);
-			result = 'patched';
-		} catch {
-			return 'unwritable';
+		if (next !== html) {
+			try {
+				fs.writeFileSync(file, next);
+				result = 'patched';
+			} catch {
+				return 'unwritable';
+			}
 		}
+		anyPatched = true;
 	}
 	syncChecksum(appRoot);
+	if (anyPatched) recordAppRoot(appRoot);
 	return result;
 }
 
@@ -171,15 +327,34 @@ function unpatch(appRoot) {
 
 	let result = 'unchanged';
 	for (const file of candidates) {
+		const scriptFile = scriptPathFor(file);
+		if (fs.existsSync(scriptFile)) {
+			let scriptContent;
+			try {
+				scriptContent = fs.readFileSync(scriptFile, 'utf8');
+			} catch {
+				return 'unwritable';
+			}
+			// Only remove sidecar scripts we actually own.
+			if (scriptContent.includes(SENTINEL)) {
+				try {
+					fs.unlinkSync(scriptFile);
+					result = 'removed';
+				} catch {
+					return 'unwritable';
+				}
+			}
+		}
+
 		let html;
 		try {
 			html = fs.readFileSync(file, 'utf8');
 		} catch {
-			continue;
+			return 'unwritable';
 		}
 		const stripped = stripOwn(html);
 		// Nothing of ours (or of the loader) is left: restore the pristine copy so
-		// the Content-Security-Policy comes back exactly as shipped.
+		// any legacy CSP removal is reverted byte for byte.
 		let next = stripped;
 		const backup = pristinePath(file);
 		if (!stripped.includes('VSCODE-CUSTOM-CSS-START') && fs.existsSync(backup)) {
@@ -199,6 +374,7 @@ function unpatch(appRoot) {
 		}
 	}
 	syncChecksum(appRoot);
+	forgetAppRoot(appRoot);
 	return result;
 }
 
@@ -212,25 +388,44 @@ function removePristine(appRoot) {
 	}
 }
 
-// Resolve `<install>/<hash>/resources/app` from an executable path such as
-// `D:\Microsoft VS Code\Code.exe` — what the uninstall hook gets in
-// `process.execPath`. Recent builds keep the app under a commit-hash directory.
+function checkAppDir(baseDir) {
+	for (const resourcesName of ['resources', 'Resources']) {
+		const candidate = path.join(baseDir, resourcesName, 'app');
+		if (fs.existsSync(path.join(candidate, 'product.json'))) return candidate;
+	}
+	return null;
+}
+
+// Resolve `<install>/<hash>/resources/app` or macOS `<App>.app/Contents/Resources/app`
+// from an executable path (what the uninstall hook gets in `process.execPath`).
 function appRootFromExecPath(execPath) {
 	if (!execPath) return null;
 	const installRoot = path.dirname(execPath);
-	const direct = path.join(installRoot, 'resources', 'app');
-	if (fs.existsSync(path.join(direct, 'product.json'))) return direct;
+
+	const direct = checkAppDir(installRoot);
+	if (direct) return direct;
 
 	let entries;
 	try {
 		entries = fs.readdirSync(installRoot, { withFileTypes: true });
 	} catch {
-		return null;
+		entries = [];
 	}
 	for (const entry of entries) {
 		if (!entry.isDirectory()) continue;
-		const candidate = path.join(installRoot, entry.name, 'resources', 'app');
-		if (fs.existsSync(path.join(candidate, 'product.json'))) return candidate;
+		const found = checkAppDir(path.join(installRoot, entry.name));
+		if (found) return found;
+	}
+
+	// Walk up to 5 ancestor directories for macOS `.app/Contents/MacOS/Electron`,
+	// `Frameworks/... Helper`, and Linux `bin/code` layouts.
+	let current = installRoot;
+	for (let depth = 0; depth < 5; depth++) {
+		const parent = path.dirname(current);
+		if (!parent || parent === current) break;
+		const found = checkAppDir(parent);
+		if (found) return found;
+		current = parent;
 	}
 	return null;
 }
@@ -239,8 +434,17 @@ module.exports = {
 	SENTINEL,
 	START,
 	END,
+	SCRIPT_FILENAME,
+	EXTERNAL_TAG,
 	PRISTINE_SUFFIX,
 	workbenchCandidates,
+	scriptPathFor,
+	stateDirPath,
+	stateFileFor,
+	getLastChecksumStatus,
+	loadRecordedAppRoot,
+	recordAppRoot,
+	forgetAppRoot,
 	hashOf,
 	stripOwn,
 	pristinePath,

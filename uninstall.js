@@ -5,11 +5,24 @@
 
 const patching = require('./patching');
 
+function resolveAppRoots() {
+	if (process.env.SPRINGY_APP_ROOT) return [process.env.SPRINGY_APP_ROOT];
+	const detected = patching.appRootFromExecPath(process.execPath);
+	if (detected) return [detected];
+	const recorded = patching.loadRecordedAppRoot();
+	return recorded ? [recorded] : [];
+}
+
 function main() {
-	const appRoot = process.env.SPRINGY_APP_ROOT || patching.appRootFromExecPath(process.execPath);
-	if (!appRoot) return;
-	patching.unpatch(appRoot);
-	patching.removePristine(appRoot);
+	const roots = resolveAppRoots();
+	for (const appRoot of roots) {
+		if (!appRoot) continue;
+		const res = patching.unpatch(appRoot);
+		if (res === 'removed' || res === 'unchanged') {
+			patching.removePristine(appRoot);
+			patching.forgetAppRoot(appRoot);
+		}
+	}
 }
 
 try {

@@ -1,5 +1,7 @@
 # Springy Cursor 计划
 
+> **历史文档说明**：本文档记录了项目从 M1–M4（早期依赖 Custom CSS and JS Loader）到 M5（v0.2.0 自注入）的演进过程。Custom CSS Loader 依赖已在 v0.2.0 移除；自 v0.3.0 起改为同源外链脚本 `springy-cursor.js` 并保留原生 CSP（旧版升级时若存在 `.springy-pristine` 且无 `VSCODE-CUSTOM-CSS-START` 则恢复原 HTML 及 CSP，否则移除旧内联块并切为外链）。最新使用说明请见 [README.md](README.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+
 目标：给 VS Code 做一个 Neovide / Zed 风格的光标拖尾插件，自己长期维护，修掉 [30d98f9b2/Neovide-Cursor](https://github.com/30d98f9b2/Neovide-Cursor)（MIT，源自 LengineerC）的已知问题。
 
 ## 前提和限制
