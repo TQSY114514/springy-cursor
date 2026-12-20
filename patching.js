@@ -14,8 +14,12 @@ const SENTINEL = 'SPRINGY-CURSOR-RUNTIME';
 const START = '<!-- !! SPRINGY-CURSOR-START !! -->';
 const END = '<!-- !! SPRINGY-CURSOR-END !! -->';
 const SCRIPT_FILENAME = 'springy-cursor.js';
+const EXTERNAL_TAG = `<script src="./${SCRIPT_FILENAME}"></script>`;
 const PRISTINE_SUFFIX = '.springy-pristine';
 const DEFAULT_STATE_FILE = path.join(os.homedir(), '.springy-cursor-state.json');
+const DEFAULT_OWNER_KEY = path.resolve(__dirname);
+
+let lastChecksumStatus = 'unavailable';
 
 function escapeRegExp(text) {
 	return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -29,48 +33,72 @@ function stateFilePath() {
 	return process.env.SPRINGY_STATE_FILE || DEFAULT_STATE_FILE;
 }
 
-function loadRecordedAppRoots() {
+function getLastChecksumStatus() {
+	return lastChecksumStatus;
+}
+
+function loadState() {
 	try {
 		const raw = fs.readFileSync(stateFilePath(), 'utf8');
 		const parsed = JSON.parse(raw);
-		if (parsed && Array.isArray(parsed.appRoots)) {
-			return parsed.appRoots.filter((entry) => typeof entry === 'string' && entry.length > 0);
+		if (parsed && parsed.byExtension && typeof parsed.byExtension === 'object' && !Array.isArray(parsed.byExtension)) {
+			const clean = {};
+			for (const [k, v] of Object.entries(parsed.byExtension)) {
+				if (typeof k === 'string' && k.length > 0 && typeof v === 'string' && v.length > 0) {
+					clean[k] = v;
+				}
+			}
+			return clean;
 		}
 	} catch {
 		// missing or unreadable state file
 	}
-	return [];
+	return {};
 }
 
-function saveRecordedAppRoots(roots) {
+function saveState(byExtension) {
 	const file = stateFilePath();
+	const keys = Object.keys(byExtension);
 	try {
-		if (!roots.length) {
+		if (!keys.length) {
 			if (fs.existsSync(file)) fs.unlinkSync(file);
 			return;
 		}
-		fs.writeFileSync(file, JSON.stringify({ appRoots: roots }, null, '\t'));
+		const tmpFile = `${file}.tmp.${process.pid}`;
+		fs.writeFileSync(tmpFile, JSON.stringify({ byExtension }, null, '\t'));
+		fs.renameSync(tmpFile, file);
 	} catch {
 		// read-only home directory should never break patching/unpatching
 	}
 }
 
-function recordAppRoot(appRoot) {
-	if (!appRoot) return;
-	const resolved = path.resolve(appRoot);
-	const roots = loadRecordedAppRoots();
-	if (roots.includes(resolved)) return;
-	roots.push(resolved);
-	saveRecordedAppRoots(roots);
+function loadRecordedAppRoot(ownerKey = DEFAULT_OWNER_KEY) {
+	const byExtension = loadState();
+	return byExtension[path.resolve(ownerKey)] || null;
 }
 
-function forgetAppRoot(appRoot) {
+function loadRecordedAppRoots() {
+	return Object.values(loadState());
+}
+
+function recordAppRoot(appRoot, ownerKey = DEFAULT_OWNER_KEY) {
 	if (!appRoot) return;
-	const resolved = path.resolve(appRoot);
-	const roots = loadRecordedAppRoots();
-	const next = roots.filter((entry) => entry !== resolved);
-	if (next.length !== roots.length) {
-		saveRecordedAppRoots(next);
+	const resolvedOwner = path.resolve(ownerKey);
+	const resolvedApp = path.resolve(appRoot);
+	const byExtension = loadState();
+	if (byExtension[resolvedOwner] === resolvedApp) return;
+	byExtension[resolvedOwner] = resolvedApp;
+	saveState(byExtension);
+}
+
+function forgetAppRoot(appRoot, ownerKey = DEFAULT_OWNER_KEY) {
+	if (!appRoot) return;
+	const resolvedOwner = path.resolve(ownerKey);
+	const resolvedApp = path.resolve(appRoot);
+	const byExtension = loadState();
+	if (byExtension[resolvedOwner] === resolvedApp) {
+		delete byExtension[resolvedOwner];
+		saveState(byExtension);
 	}
 }
 
@@ -137,18 +165,28 @@ function ensurePristine(file, html) {
 // appears to be corrupt" notice. Rewrite only the matching checksum values via
 // regex so the rest of product.json keeps its exact original formatting.
 function syncChecksum(appRoot) {
-	if (!appRoot) return 'unavailable';
+	if (!appRoot) {
+		lastChecksumStatus = 'unavailable';
+		return lastChecksumStatus;
+	}
 	const productPath = path.join(appRoot, 'product.json');
 	const candidates = workbenchCandidates(appRoot);
-	if (!candidates.length || !fs.existsSync(productPath)) return 'unavailable';
+	if (!candidates.length || !fs.existsSync(productPath)) {
+		lastChecksumStatus = 'unavailable';
+		return lastChecksumStatus;
+	}
 
 	let prodText;
 	try {
 		prodText = fs.readFileSync(productPath, 'utf8');
 	} catch {
-		return 'unavailable';
+		lastChecksumStatus = 'unavailable';
+		return lastChecksumStatus;
 	}
-	if (!prodText.includes('"checksums"')) return 'unavailable';
+	if (!prodText.includes('"checksums"')) {
+		lastChecksumStatus = 'unavailable';
+		return lastChecksumStatus;
+	}
 
 	const outDir = path.join(appRoot, 'out');
 	let nextText = prodText;
@@ -164,21 +202,28 @@ function syncChecksum(appRoot) {
 			changed = true;
 		}
 	}
-	if (!changed) return 'ok';
+	if (!changed) {
+		lastChecksumStatus = 'ok';
+		return lastChecksumStatus;
+	}
 
 	try {
 		fs.writeFileSync(productPath, nextText);
 	} catch {
-		return 'unwritable';
+		lastChecksumStatus = 'unwritable';
+		return lastChecksumStatus;
 	}
-	return 'synced';
+	lastChecksumStatus = 'synced';
+	return lastChecksumStatus;
 }
 
 function isPatched(appRoot) {
-	return workbenchCandidates(appRoot).some((file) => {
+	const candidates = workbenchCandidates(appRoot);
+	if (!candidates.length) return false;
+	return candidates.every((file) => {
 		try {
 			const html = fs.readFileSync(file, 'utf8');
-			if (html.includes(START) && html.includes(SCRIPT_FILENAME)) {
+			if (html.includes(START) && html.includes(EXTERNAL_TAG)) {
 				return fs.existsSync(scriptPathFor(file));
 			}
 			return html.includes(SENTINEL);
@@ -208,24 +253,6 @@ function patch(appRoot, scriptText) {
 		}
 		ensurePristine(file, html);
 
-		// Migrate legacy inline patches (which stripped CSP) back to the pristine
-		// HTML when safe so the native Content-Security-Policy is restored.
-		const backup = pristinePath(file);
-		let base;
-		if (
-			fs.existsSync(backup) &&
-			(html.includes(START) || html.includes(SENTINEL)) &&
-			!html.includes('VSCODE-CUSTOM-CSS-START')
-		) {
-			try {
-				base = fs.readFileSync(backup, 'utf8');
-			} catch {
-				base = stripOwn(html);
-			}
-		} else {
-			base = stripOwn(html);
-		}
-
 		const scriptFile = scriptPathFor(file);
 		let existingScript = null;
 		try {
@@ -242,9 +269,32 @@ function patch(appRoot, scriptText) {
 			}
 		}
 
+		// Already externally patched: leave workbench.html untouched so any
+		// modifications made outside Springy's block after initial patching stay intact.
+		const hasExternal = html.includes(START) && html.includes(EXTERNAL_TAG);
+		if (hasExternal) {
+			anyPatched = true;
+			continue;
+		}
+
+		// Migrate legacy inline patches (which stripped CSP) back to the pristine
+		// HTML when safe so the native Content-Security-Policy is restored.
+		const isLegacyInline = html.includes(SENTINEL) || html.includes(START);
+		const backup = pristinePath(file);
+		let base;
+		if (isLegacyInline && fs.existsSync(backup) && !html.includes('VSCODE-CUSTOM-CSS-START')) {
+			try {
+				base = fs.readFileSync(backup, 'utf8');
+			} catch {
+				base = stripOwn(html);
+			}
+		} else {
+			base = stripOwn(html);
+		}
+
 		// External same-origin scripts are allowed by `script-src 'self'`, so we
 		// keep VS Code's Content-Security-Policy meta tag completely intact.
-		const block = `${START}\n<script src="./${SCRIPT_FILENAME}"></script>\n${END}\n`;
+		const block = `${START}\n${EXTERNAL_TAG}\n${END}\n`;
 		const anchor = base.includes('</body>') ? base.lastIndexOf('</body>') : base.lastIndexOf('</head>');
 		if (anchor < 0) continue;
 		const next = base.slice(0, anchor) + block + base.slice(anchor);
@@ -273,11 +323,20 @@ function unpatch(appRoot) {
 	for (const file of candidates) {
 		const scriptFile = scriptPathFor(file);
 		if (fs.existsSync(scriptFile)) {
+			let scriptContent;
 			try {
-				fs.unlinkSync(scriptFile);
-				result = 'removed';
+				scriptContent = fs.readFileSync(scriptFile, 'utf8');
 			} catch {
 				return 'unwritable';
+			}
+			// Only remove sidecar scripts we actually own.
+			if (scriptContent.includes(SENTINEL)) {
+				try {
+					fs.unlinkSync(scriptFile);
+					result = 'removed';
+				} catch {
+					return 'unwritable';
+				}
 			}
 		}
 
@@ -285,7 +344,7 @@ function unpatch(appRoot) {
 		try {
 			html = fs.readFileSync(file, 'utf8');
 		} catch {
-			continue;
+			return 'unwritable';
 		}
 		const stripped = stripOwn(html);
 		// Nothing of ours (or of the loader) is left: restore the pristine copy so
@@ -370,10 +429,13 @@ module.exports = {
 	START,
 	END,
 	SCRIPT_FILENAME,
+	EXTERNAL_TAG,
 	PRISTINE_SUFFIX,
 	workbenchCandidates,
 	scriptPathFor,
 	stateFilePath,
+	getLastChecksumStatus,
+	loadRecordedAppRoot,
 	loadRecordedAppRoots,
 	recordAppRoot,
 	forgetAppRoot,

@@ -17,9 +17,9 @@ All notable changes to **Springy Cursor** are documented in this file.
 - `syncChecksum` now performs surgical regex replacement in `product.json` instead of re-serializing the entire JSON file.
 - `springyCursor.leadingSnapFactor` minimum lowered from `0.01` to `0` so leading corners can snap instantaneously.
 - Configuration changes only rewrite `springy-cursor.js` (leaving `workbench.html` and `product.json` untouched), are debounced by `400ms`, and deduplicate `Reload Window` prompts.
-- Theme cursor colors refresh only on theme/class/focus/config changes instead of calling `getComputedStyle` every animation frame.
+- Theme cursor colors refresh on theme/class/focus/config changes and `<head>` `<style>` updates instead of calling `getComputedStyle` every animation frame.
 - `Cursor.draw` applies opacity via `ctx.globalAlpha`, supporting all valid CSS color formats (`#hex`, `rgb/rgba`, `hsl/hsla`, `oklch`, named colors, etc.).
-- `treeObserver` skips noisy non-editor subtrees (`.xterm`, `.monaco-list-rows`, `.notifications-toasts`) and throttles general container scans to `50ms`.
+- `treeObserver` skips noisy non-editor subtrees (`.xterm`, `.notifications-toasts`) and throttles general container scans to `50ms`.
 
 ### Fixed
 - Upgrading from v0.2.x inline patches automatically restores the pristine HTML (including CSP) and migrates to external script injection.

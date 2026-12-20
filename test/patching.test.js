@@ -304,3 +304,97 @@ test('patch keeps the sentinel even when the caller forgets it', () => {
 		assert.ok(!fs.readFileSync(wbPath, 'utf8').includes(patching.START), 'marker removed on unpatch');
 	});
 });
+
+test('updating script on already-external patch preserves third-party HTML modifications', () => {
+	withStateFile(() => {
+		const { app, wbPath } = makeApp();
+		patching.patch(app, SCRIPT_BODY);
+		const patchedHtml = fs.readFileSync(wbPath, 'utf8');
+		const modifiedHtml = patchedHtml.replace('<div class="monaco-workbench"></div>', '<div class="monaco-workbench" data-other="keep"></div>');
+		fs.writeFileSync(wbPath, modifiedHtml);
+
+		const res = patching.patch(app, UPDATED_SCRIPT_BODY);
+
+		assert.strictEqual(res, 'patched');
+		assert.strictEqual(fs.readFileSync(wbPath, 'utf8'), modifiedHtml, 'third-party HTML edit preserved');
+		assert.strictEqual(fs.readFileSync(patching.scriptPathFor(wbPath), 'utf8'), UPDATED_SCRIPT_BODY, 'sidecar updated');
+	});
+});
+
+test('isPatched requires every workbench candidate to be patched', () => {
+	withStateFile(() => {
+		const { app } = makeApp();
+		const sandboxDir = path.join(app, 'out', 'vs', 'code', 'electron-sandbox', 'workbench');
+		fs.mkdirSync(sandboxDir, { recursive: true });
+		const sandboxPath = path.join(sandboxDir, 'workbench.html');
+		fs.writeFileSync(sandboxPath, SAMPLE_HTML);
+
+		patching.patch(app, SCRIPT_BODY);
+		assert.strictEqual(patching.isPatched(app), true, 'both candidates patched');
+
+		// Simulate updater replacing only the sandbox workbench
+		fs.writeFileSync(sandboxPath, SAMPLE_HTML);
+		assert.strictEqual(patching.isPatched(app), false, 'partially unpatched install returns false');
+
+		patching.patch(app, SCRIPT_BODY);
+		assert.strictEqual(patching.isPatched(app), true, 're-patched install returns true');
+	});
+});
+
+test('unpatch does not delete a foreign springy-cursor.js lacking the sentinel', () => {
+	withStateFile(() => {
+		const { app, wbPath } = makeApp();
+		const foreignScript = '/* someone else owns this file */';
+		fs.writeFileSync(patching.scriptPathFor(wbPath), foreignScript);
+
+		patching.unpatch(app);
+
+		assert.strictEqual(fs.readFileSync(patching.scriptPathFor(wbPath), 'utf8'), foreignScript, 'foreign script untouched');
+	});
+});
+
+test('state file isolates entries by extension owner key', () => {
+	withStateFile(() => {
+		const appA = makeApp().app;
+		const appB = makeApp().app;
+		const ownerA = '/ext/vscode/springy-cursor';
+		const ownerB = '/ext/cursor/springy-cursor';
+
+		patching.recordAppRoot(appA, ownerA);
+		patching.recordAppRoot(appB, ownerB);
+
+		assert.strictEqual(patching.loadRecordedAppRoot(ownerA), path.resolve(appA));
+		assert.strictEqual(patching.loadRecordedAppRoot(ownerB), path.resolve(appB));
+
+		patching.forgetAppRoot(appA, ownerA);
+		assert.strictEqual(patching.loadRecordedAppRoot(ownerA), null, 'ownerA entry removed');
+		assert.strictEqual(patching.loadRecordedAppRoot(ownerB), path.resolve(appB), 'ownerB entry preserved');
+	});
+});
+
+test('uninstall.js keeps pristine backup and state entry when unpatch fails with unwritable', (t) => {
+	if (typeof process.getuid === 'function' && process.getuid() === 0) {
+		t.skip('running as root ignores chmod read-only bits');
+		return;
+	}
+	withStateFile((stateFile) => {
+		const { app, wbPath } = makeApp();
+		patching.patch(app, SCRIPT_BODY);
+		const wbDir = path.dirname(wbPath);
+		const backup = patching.pristinePath(wbPath);
+		assert.ok(fs.existsSync(backup));
+		assert.ok(fs.existsSync(stateFile));
+
+		// Make workbench directory read-only so unlinking sidecar and writing HTML fail
+		fs.chmodSync(wbDir, 0o555);
+		try {
+			execFileSync(process.execPath, [path.join(__dirname, '..', 'uninstall.js')], {
+				env: { ...process.env, SPRINGY_STATE_FILE: stateFile, SPRINGY_APP_ROOT: '' },
+			});
+			assert.ok(fs.existsSync(backup), 'pristine backup retained on unwritable failure');
+			assert.strictEqual(patching.loadRecordedAppRoot(), path.resolve(app), 'state entry retained on unwritable failure');
+		} finally {
+			fs.chmodSync(wbDir, 0o755);
+		}
+	});
+});

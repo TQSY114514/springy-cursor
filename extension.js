@@ -82,16 +82,17 @@ async function enable(context) {
 	const legacy = await cleanupLegacyImport();
 	const result = patching.patch(appRoot(), renderScript(context));
 	if (reportFailure(result)) return;
-	const checksumStatus = patching.syncChecksum(appRoot());
+	const checksumStatus = patching.getLastChecksumStatus();
+	if (checksumStatus === 'unwritable') {
+		vscode.window.showWarningMessage(
+			'Springy Cursor updated workbench.html, but product.json was not writable, so the corrupt-installation notice may appear.'
+		);
+	}
 	const baseMessage =
 		legacy || result === 'patched'
 			? 'Springy Cursor is enabled. Reload to apply it.'
 			: 'Springy Cursor is already up to date. Reload to re-apply it.';
-	const message =
-		checksumStatus === 'unwritable'
-			? `${baseMessage} (Note: product.json was not writable, so the corrupt-installation notice may appear.)`
-			: baseMessage;
-	promptReload(message);
+	promptReload(baseMessage);
 }
 
 async function disable(context) {
@@ -166,7 +167,6 @@ function activate(context) {
 		const cfg = vscode.workspace.getConfiguration('springyCursor');
 		if (!cfg.get('autoEnable', true)) return;
 		if (context.globalState.get('springyCursor.userDisabled', false)) return;
-		if (patching.isPatched(appRoot())) return;
 		if (patching.patch(appRoot(), renderScript(context)) === 'patched') {
 			promptReload('Springy Cursor re-applied after an update. Reload to apply it.');
 		}

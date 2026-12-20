@@ -9,16 +9,19 @@ function resolveAppRoots() {
 	if (process.env.SPRINGY_APP_ROOT) return [process.env.SPRINGY_APP_ROOT];
 	const detected = patching.appRootFromExecPath(process.execPath);
 	if (detected) return [detected];
-	return patching.loadRecordedAppRoots();
+	const recorded = patching.loadRecordedAppRoot();
+	return recorded ? [recorded] : [];
 }
 
 function main() {
 	const roots = resolveAppRoots();
 	for (const appRoot of roots) {
 		if (!appRoot) continue;
-		patching.unpatch(appRoot);
-		patching.removePristine(appRoot);
-		patching.forgetAppRoot(appRoot);
+		const res = patching.unpatch(appRoot);
+		if (res === 'removed' || res === 'unchanged') {
+			patching.removePristine(appRoot);
+			patching.forgetAppRoot(appRoot);
+		}
 	}
 }
 

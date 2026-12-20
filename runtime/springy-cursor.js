@@ -115,10 +115,11 @@ const resolveColor = (input) => {
 		};
 	}
 	let h = s.startsWith("#") ? s.slice(1).toUpperCase() : s.toUpperCase();
-	if (!/^[0-9A-F]{3}([0-9A-F]{3})?([0-9A-F]{2})?$/.test(h)) {
+	if (!/^(?:[0-9A-F]{3}|[0-9A-F]{4}|[0-9A-F]{6}|[0-9A-F]{8})$/.test(h)) {
 		h = "FFC0CB";
 	}
 	if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+	else if (h.length === 4) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2] + h[3] + h[3];
 	if (h.length === 6) h += "FF";
 	return {
 		r: parseInt(h.slice(0, 2), 16) >> 0,
@@ -131,11 +132,11 @@ const resolveColor = (input) => {
 const normalizeColorCss = (input) => {
 	const s = (typeof input === "string" ? input : "").trim();
 	if (!s) return "#FFC0CB";
-	if (/^[0-9a-fA-F]{3}([0-9a-fA-F]{3})?([0-9a-fA-F]{2})?$/.test(s)) {
+	if (/^(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s)) {
 		return `#${s}`;
 	}
 	if (s.startsWith("#")) {
-		return /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?([0-9a-fA-F]{2})?$/.test(s)
+		return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s)
 			? s
 			: "#FFC0CB";
 	}
@@ -597,6 +598,41 @@ class Manager {
 			attributes: true,
 			attributeFilter: ["class", "style"],
 		});
+		if (document.head) {
+			this.headStyleObserver = new MutationObserver((mutations) => {
+				for (const m of mutations) {
+					if (m.type === "characterData") {
+						const parent = m.target.parentNode;
+						if (parent && parent.nodeName === "STYLE") {
+							this.colorDirty = true;
+							return;
+						}
+					} else if (m.type === "childList") {
+						if (m.target && m.target.nodeName === "STYLE") {
+							this.colorDirty = true;
+							return;
+						}
+						for (const n of m.addedNodes) {
+							if (n.nodeName === "STYLE") {
+								this.colorDirty = true;
+								return;
+							}
+						}
+						for (const n of m.removedNodes) {
+							if (n.nodeName === "STYLE") {
+								this.colorDirty = true;
+								return;
+							}
+						}
+					}
+				}
+			});
+			this.headStyleObserver.observe(document.head, {
+				childList: true,
+				subtree: true,
+				characterData: true,
+			});
+		}
 		this.ensureThemeObserver();
 
 		this.treeObserver.observe(document.body, {
@@ -793,7 +829,6 @@ class Manager {
 					target.closest?.(".view-lines") ||
 					target.closest?.(".minimap") ||
 					target.closest?.(".xterm") ||
-					target.closest?.(".monaco-list-rows") ||
 					target.closest?.(".notifications-toasts"))
 			) {
 				continue;
