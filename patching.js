@@ -16,8 +16,8 @@ const END = '<!-- !! SPRINGY-CURSOR-END !! -->';
 const SCRIPT_FILENAME = 'springy-cursor.js';
 const EXTERNAL_TAG = `<script src="./${SCRIPT_FILENAME}"></script>`;
 const PRISTINE_SUFFIX = '.springy-pristine';
-const DEFAULT_STATE_FILE = path.join(os.homedir(), '.springy-cursor-state.json');
-const DEFAULT_OWNER_KEY = path.resolve(__dirname);
+const DEFAULT_STATE_DIR = path.join(os.homedir(), '.springy-cursor-state');
+const DEFAULT_OWNER_KEY = path.dirname(path.resolve(__dirname));
 
 let lastChecksumStatus = 'unavailable';
 
@@ -29,76 +29,64 @@ function scriptPathFor(file) {
 	return path.join(path.dirname(file), SCRIPT_FILENAME);
 }
 
-function stateFilePath() {
-	return process.env.SPRINGY_STATE_FILE || DEFAULT_STATE_FILE;
+function stateDirPath() {
+	return process.env.SPRINGY_STATE_DIR || DEFAULT_STATE_DIR;
+}
+
+function stateFileFor(ownerKey = DEFAULT_OWNER_KEY) {
+	const resolvedOwner = path.resolve(ownerKey);
+	const hash = crypto.createHash('sha256').update(resolvedOwner).digest('hex').slice(0, 16);
+	return path.join(stateDirPath(), `${hash}.json`);
 }
 
 function getLastChecksumStatus() {
 	return lastChecksumStatus;
 }
 
-function loadState() {
+function loadRecordedAppRoot(ownerKey = DEFAULT_OWNER_KEY) {
 	try {
-		const raw = fs.readFileSync(stateFilePath(), 'utf8');
+		const raw = fs.readFileSync(stateFileFor(ownerKey), 'utf8');
 		const parsed = JSON.parse(raw);
-		if (parsed && parsed.byExtension && typeof parsed.byExtension === 'object' && !Array.isArray(parsed.byExtension)) {
-			const clean = {};
-			for (const [k, v] of Object.entries(parsed.byExtension)) {
-				if (typeof k === 'string' && k.length > 0 && typeof v === 'string' && v.length > 0) {
-					clean[k] = v;
-				}
-			}
-			return clean;
+		if (parsed && typeof parsed.appRoot === 'string' && parsed.appRoot.length > 0) {
+			return parsed.appRoot;
 		}
 	} catch {
 		// missing or unreadable state file
 	}
-	return {};
-}
-
-function saveState(byExtension) {
-	const file = stateFilePath();
-	const keys = Object.keys(byExtension);
-	try {
-		if (!keys.length) {
-			if (fs.existsSync(file)) fs.unlinkSync(file);
-			return;
-		}
-		const tmpFile = `${file}.tmp.${process.pid}`;
-		fs.writeFileSync(tmpFile, JSON.stringify({ byExtension }, null, '\t'));
-		fs.renameSync(tmpFile, file);
-	} catch {
-		// read-only home directory should never break patching/unpatching
-	}
-}
-
-function loadRecordedAppRoot(ownerKey = DEFAULT_OWNER_KEY) {
-	const byExtension = loadState();
-	return byExtension[path.resolve(ownerKey)] || null;
-}
-
-function loadRecordedAppRoots() {
-	return Object.values(loadState());
+	return null;
 }
 
 function recordAppRoot(appRoot, ownerKey = DEFAULT_OWNER_KEY) {
 	if (!appRoot) return;
 	const resolvedOwner = path.resolve(ownerKey);
 	const resolvedApp = path.resolve(appRoot);
-	const byExtension = loadState();
-	if (byExtension[resolvedOwner] === resolvedApp) return;
-	byExtension[resolvedOwner] = resolvedApp;
-	saveState(byExtension);
+	if (loadRecordedAppRoot(resolvedOwner) === resolvedApp) return;
+	const dir = stateDirPath();
+	const file = stateFileFor(resolvedOwner);
+	try {
+		fs.mkdirSync(dir, { recursive: true });
+		const tmpFile = `${file}.tmp.${process.pid}`;
+		fs.writeFileSync(tmpFile, JSON.stringify({ owner: resolvedOwner, appRoot: resolvedApp }, null, '\t'));
+		fs.renameSync(tmpFile, file);
+	} catch {
+		// read-only home directory should never break patching/unpatching
+	}
 }
 
 function forgetAppRoot(appRoot, ownerKey = DEFAULT_OWNER_KEY) {
 	if (!appRoot) return;
 	const resolvedOwner = path.resolve(ownerKey);
 	const resolvedApp = path.resolve(appRoot);
-	const byExtension = loadState();
-	if (byExtension[resolvedOwner] === resolvedApp) {
-		delete byExtension[resolvedOwner];
-		saveState(byExtension);
+	if (loadRecordedAppRoot(resolvedOwner) !== resolvedApp) return;
+	try {
+		fs.unlinkSync(stateFileFor(resolvedOwner));
+	} catch {
+		// already removed or unwritable
+	}
+	try {
+		fs.rmdirSync(stateDirPath());
+	} catch {
+		// directory not empty or already removed
 	}
 }
 
@@ -133,9 +121,10 @@ function pristinePath(file) {
 }
 
 // Keep one untouched copy of the original so a full restore is possible.
+// Returns true when backup exists, was created, or is not needed; false on write failure.
 function ensurePristine(file, html) {
 	const backup = pristinePath(file);
-	if (fs.existsSync(backup)) return;
+	if (fs.existsSync(backup)) return true;
 	const dir = path.dirname(file);
 	let source = null;
 	try {
@@ -149,15 +138,20 @@ function ensurePristine(file, html) {
 			const candidateHtml = fs.readFileSync(candidate, 'utf8');
 			if (!candidateHtml.includes(SENTINEL) && !candidateHtml.includes(START)) {
 				fs.copyFileSync(candidate, backup);
-				return;
+				return true;
 			}
 		} catch {
 			// fall through to the plain copy below
 		}
 	}
 	if (!html.includes(SENTINEL) && !html.includes(START) && !html.includes('VSCODE-CUSTOM-CSS-START')) {
-		fs.copyFileSync(file, backup);
+		try {
+			fs.copyFileSync(file, backup);
+		} catch {
+			return false;
+		}
 	}
+	return true;
 }
 
 // VS Code verifies sha256 (base64, unpadded) of its own files at startup; a
@@ -196,7 +190,13 @@ function syncChecksum(appRoot) {
 		const re = new RegExp(`("${escapeRegExp(rel)}"\\s*:\\s*")([^"]*)(")`);
 		const m = nextText.match(re);
 		if (!m) continue;
-		const actual = hashOf(file);
+		let actual;
+		try {
+			actual = hashOf(file);
+		} catch {
+			lastChecksumStatus = 'unavailable';
+			return lastChecksumStatus;
+		}
 		if (m[2] !== actual) {
 			nextText = nextText.replace(re, () => `${m[1]}${actual}${m[3]}`);
 			changed = true;
@@ -249,16 +249,22 @@ function patch(appRoot, scriptText) {
 		try {
 			html = fs.readFileSync(file, 'utf8');
 		} catch {
-			continue;
+			return 'unwritable';
 		}
-		ensurePristine(file, html);
+		if (!ensurePristine(file, html)) return 'unwritable';
 
 		const scriptFile = scriptPathFor(file);
 		let existingScript = null;
-		try {
-			existingScript = fs.readFileSync(scriptFile, 'utf8');
-		} catch {
-			existingScript = null;
+		if (fs.existsSync(scriptFile)) {
+			try {
+				existingScript = fs.readFileSync(scriptFile, 'utf8');
+			} catch {
+				return 'unwritable';
+			}
+			// Never clobber an unrelated sidecar script that we do not own.
+			if (!existingScript.includes(SENTINEL)) {
+				return 'unwritable';
+			}
 		}
 		if (existingScript !== body) {
 			try {
@@ -433,10 +439,10 @@ module.exports = {
 	PRISTINE_SUFFIX,
 	workbenchCandidates,
 	scriptPathFor,
-	stateFilePath,
+	stateDirPath,
+	stateFileFor,
 	getLastChecksumStatus,
 	loadRecordedAppRoot,
-	loadRecordedAppRoots,
 	recordAppRoot,
 	forgetAppRoot,
 	hashOf,

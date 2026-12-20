@@ -83,15 +83,23 @@ async function enable(context) {
 	const result = patching.patch(appRoot(), renderScript(context));
 	if (reportFailure(result)) return;
 	const checksumStatus = patching.getLastChecksumStatus();
-	if (checksumStatus === 'unwritable') {
-		vscode.window.showWarningMessage(
-			'Springy Cursor updated workbench.html, but product.json was not writable, so the corrupt-installation notice may appear.'
-		);
-	}
 	const baseMessage =
 		legacy || result === 'patched'
 			? 'Springy Cursor is enabled. Reload to apply it.'
 			: 'Springy Cursor is already up to date. Reload to re-apply it.';
+	if (checksumStatus === 'unwritable') {
+		Promise.resolve(
+			vscode.window.showWarningMessage(
+				`${baseMessage} Note: product.json was not writable, so the corrupt-installation notice may appear.`,
+				'Reload Window'
+			)
+		)
+			.then((choice) => {
+				if (choice) return vscode.commands.executeCommand('workbench.action.reloadWindow');
+			})
+			.catch(() => {});
+		return;
+	}
 	promptReload(baseMessage);
 }
 
@@ -148,9 +156,13 @@ function activate(context) {
 			if (configTimer !== null) clearTimeout(configTimer);
 			configTimer = setTimeout(() => {
 				configTimer = null;
-				if (context.globalState.get('springyCursor.userDisabled', false)) return;
-				if (patching.patch(appRoot(), renderScript(context)) === 'patched') {
-					promptReload('Springy Cursor settings changed. Reload to apply them.');
+				try {
+					if (context.globalState.get('springyCursor.userDisabled', false)) return;
+					if (patching.patch(appRoot(), renderScript(context)) === 'patched') {
+						promptReload('Springy Cursor settings changed. Reload to apply them.');
+					}
+				} catch (error) {
+					console.error(`[springy-cursor] config update failed: ${error.message}`);
 				}
 			}, CONFIG_DEBOUNCE_MS);
 		})
@@ -164,11 +176,15 @@ function activate(context) {
 	// extension activation.
 	recheckTimer = setTimeout(() => {
 		recheckTimer = null;
-		const cfg = vscode.workspace.getConfiguration('springyCursor');
-		if (!cfg.get('autoEnable', true)) return;
-		if (context.globalState.get('springyCursor.userDisabled', false)) return;
-		if (patching.patch(appRoot(), renderScript(context)) === 'patched') {
-			promptReload('Springy Cursor re-applied after an update. Reload to apply it.');
+		try {
+			const cfg = vscode.workspace.getConfiguration('springyCursor');
+			if (!cfg.get('autoEnable', true)) return;
+			if (context.globalState.get('springyCursor.userDisabled', false)) return;
+			if (patching.patch(appRoot(), renderScript(context)) === 'patched') {
+				promptReload('Springy Cursor re-applied after an update. Reload to apply it.');
+			}
+		} catch (error) {
+			console.error(`[springy-cursor] delayed recheck failed: ${error.message}`);
 		}
 	}, RECHECK_DELAY_MS);
 }

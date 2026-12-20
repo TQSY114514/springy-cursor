@@ -98,37 +98,6 @@ const globalCursorState = {
 	lastUpdated: 0,
 };
 
-const resolveColor = (input) => {
-	const s = (input || "").trim();
-	const rgbMatch = s.match(
-		/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/i
-	);
-	if (rgbMatch) {
-		return {
-			r: parseInt(rgbMatch[1], 10) & 255,
-			g: parseInt(rgbMatch[2], 10) & 255,
-			b: parseInt(rgbMatch[3], 10) & 255,
-			a:
-				rgbMatch[4] !== undefined
-					? Math.round(parseFloat(rgbMatch[4]) * 255) & 255
-					: 255,
-		};
-	}
-	let h = s.startsWith("#") ? s.slice(1).toUpperCase() : s.toUpperCase();
-	if (!/^(?:[0-9A-F]{3}|[0-9A-F]{4}|[0-9A-F]{6}|[0-9A-F]{8})$/.test(h)) {
-		h = "FFC0CB";
-	}
-	if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
-	else if (h.length === 4) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2] + h[3] + h[3];
-	if (h.length === 6) h += "FF";
-	return {
-		r: parseInt(h.slice(0, 2), 16) >> 0,
-		g: parseInt(h.slice(2, 4), 16) >> 0,
-		b: parseInt(h.slice(4, 6), 16) >> 0,
-		a: parseInt(h.slice(6, 8), 16) >> 0,
-	};
-};
-
 const normalizeColorCss = (input) => {
 	const s = (typeof input === "string" ? input : "").trim();
 	if (!s) return "#FFC0CB";
@@ -148,8 +117,6 @@ const normalizeColorCss = (input) => {
 	}
 	return "#FFC0CB";
 };
-
-const rgbaToCss = ({ r, g, b, a }) => `rgba(${r}, ${g}, ${b}, ${a / 255})`;
 
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 
@@ -1215,7 +1182,6 @@ if (typeof module !== "undefined" && module.exports) {
 	module.exports = {
 		PRESETS,
 		buildRuntimeSettings,
-		resolveColor,
 		normalizeColorCss,
 		Spring,
 		Corner,

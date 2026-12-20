@@ -7,7 +7,7 @@ All notable changes to **Springy Cursor** are documented in this file.
 ### Added
 - External same-origin injection (`springy-cursor.js` alongside `workbench.html`), keeping VS Code's native `Content-Security-Policy` intact.
 - `springyCursor.hideNativeCursor` setting (default `true`), allowing users to keep the native cursor visible under the animated trail.
-- State-file tracking (`~/.springy-cursor-state.json`, overridable via `SPRINGY_STATE_FILE`) and ancestor path lookup for reliable uninstall cleanup on macOS, Linux, and Windows.
+- State tracking per extension parent directory (`~/.springy-cursor-state/<hash>.json`, overridable via `SPRINGY_STATE_DIR`) and ancestor path lookup for reliable, conflict-free uninstall cleanup on macOS, Linux, and Windows.
 - 15-second delayed post-startup recheck to recover from background updater races.
 - Unit tests for pure runtime physics, presets, and color helpers (`test/runtime.test.js`).
 - Marketplace metadata (`homepage`, `bugs`, `galleryBanner`) in `package.json`.
@@ -22,7 +22,7 @@ All notable changes to **Springy Cursor** are documented in this file.
 - `treeObserver` skips noisy non-editor subtrees (`.xterm`, `.notifications-toasts`) and throttles general container scans to `50ms`.
 
 ### Fixed
-- Upgrading from v0.2.x inline patches automatically restores the pristine HTML (including CSP) and migrates to external script injection.
+- Upgrading from v0.2.x inline patches restores `.springy-pristine` (including CSP) when the backup exists and no `VSCODE-CUSTOM-CSS-START` block is present; otherwise it strips the old inline block and switches to the external script.
 - Native cursor hiding is now scoped to `.monaco-editor.springy-cursor-active` instead of `document.body`, preventing inactive cursors in split views or peek editors from blinking away during animation.
 - Safe callback replacement in `renderScript` avoids `$`-pattern corruption in `template.replace`.
 - Fixed `README.md` default value typo for `springyCursor.leadingSnapFactor` (`0.1` -> `0.16`).

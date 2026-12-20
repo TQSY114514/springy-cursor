@@ -28,16 +28,16 @@ const SAMPLE_HTML = `<!DOCTYPE html>
 </html>
 `;
 
-function withStateFile(fn) {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'springy-state-'));
-	const stateFile = path.join(dir, 'state.json');
-	const prev = process.env.SPRINGY_STATE_FILE;
-	process.env.SPRINGY_STATE_FILE = stateFile;
+function withStateDir(fn) {
+	const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'springy-state-'));
+	const prev = process.env.SPRINGY_STATE_DIR;
+	process.env.SPRINGY_STATE_DIR = stateDir;
 	try {
-		return fn(stateFile);
+		return fn(stateDir);
 	} finally {
-		if (prev === undefined) delete process.env.SPRINGY_STATE_FILE;
-		else process.env.SPRINGY_STATE_FILE = prev;
+		if (prev === undefined) delete process.env.SPRINGY_STATE_DIR;
+		else process.env.SPRINGY_STATE_DIR = prev;
+		fs.rmSync(stateDir, { recursive: true, force: true });
 	}
 }
 
@@ -61,8 +61,12 @@ function readProduct(app) {
 	return JSON.parse(fs.readFileSync(path.join(app, 'product.json'), 'utf8'));
 }
 
+function samePhysicalPath(a, b) {
+	return fs.realpathSync.native(a) === fs.realpathSync.native(b);
+}
+
 test('patch writes external script, preserves CSP, and syncs checksum', () => {
-	withStateFile(() => {
+	withStateDir(() => {
 		const { app, wbPath, productPath } = makeApp();
 		const before = patching.hashOf(wbPath);
 
@@ -72,7 +76,7 @@ test('patch writes external script, preserves CSP, and syncs checksum', () => {
 		const html = fs.readFileSync(wbPath, 'utf8');
 		assert.ok(html.includes(patching.START), 'start marker');
 		assert.ok(html.includes(patching.END), 'end marker');
-		assert.ok(html.includes(`<script src="./${patching.SCRIPT_FILENAME}"></script>`), 'external script tag');
+		assert.ok(html.includes(patching.EXTERNAL_TAG), 'external script tag');
 		assert.ok(html.indexOf(patching.START) < html.indexOf('</body>'), 'block sits before </body>');
 		assert.ok(html.includes('Content-Security-Policy'), 'CSP meta preserved');
 		assert.ok(html.includes('<div class="monaco-workbench"></div>'), 'rest of the body untouched');
@@ -92,7 +96,7 @@ test('patch writes external script, preserves CSP, and syncs checksum', () => {
 });
 
 test('patch is idempotent', () => {
-	withStateFile(() => {
+	withStateDir(() => {
 		const { app, wbPath } = makeApp();
 		patching.patch(app, SCRIPT_BODY);
 		const first = fs.readFileSync(wbPath, 'utf8');
@@ -104,7 +108,7 @@ test('patch is idempotent', () => {
 });
 
 test('updating only script text leaves workbench.html and product.json untouched', () => {
-	withStateFile(() => {
+	withStateDir(() => {
 		const { app, wbPath, productPath } = makeApp();
 		patching.patch(app, SCRIPT_BODY);
 		const htmlBefore = fs.readFileSync(wbPath, 'utf8');
@@ -120,9 +124,8 @@ test('updating only script text leaves workbench.html and product.json untouched
 });
 
 test('legacy inline patch migrates to external script and restores CSP from pristine backup', () => {
-	withStateFile(() => {
+	withStateDir(() => {
 		const { app, wbPath } = makeApp();
-		// Simulate v0.2.x inline patch: pristine has CSP, workbench.html has CSP stripped and inline script.
 		fs.writeFileSync(patching.pristinePath(wbPath), SAMPLE_HTML);
 		const legacyHtml = SAMPLE_HTML
 			.replace(/<meta\s+http-equiv="Content-Security-Policy"[\s\S]*?\/>/, '')
@@ -134,14 +137,14 @@ test('legacy inline patch migrates to external script and restores CSP from pris
 		assert.strictEqual(patching.patch(app, SCRIPT_BODY), 'patched');
 		const migrated = fs.readFileSync(wbPath, 'utf8');
 		assert.ok(migrated.includes('Content-Security-Policy'), 'CSP restored during migration');
-		assert.ok(migrated.includes(`<script src="./${patching.SCRIPT_FILENAME}"></script>`), 'switched to external tag');
+		assert.ok(migrated.includes(patching.EXTERNAL_TAG), 'switched to external tag');
 		assert.ok(!migrated.includes('var old = 1;'), 'legacy inline script removed');
 		assert.ok(fs.existsSync(patching.scriptPathFor(wbPath)), 'external script created');
 	});
 });
 
 test('unpatch restores original bytes, deletes external script, and re-syncs checksum', () => {
-	withStateFile(() => {
+	withStateDir(() => {
 		const { app, wbPath } = makeApp();
 		const originalHash = patching.hashOf(wbPath);
 		patching.patch(app, SCRIPT_BODY);
@@ -158,7 +161,7 @@ test('unpatch restores original bytes, deletes external script, and re-syncs che
 });
 
 test('syncChecksum preserves product.json 2-space indentation', () => {
-	withStateFile(() => {
+	withStateDir(() => {
 		const { app, productPath } = makeApp(SAMPLE_HTML, 2);
 		patching.patch(app, SCRIPT_BODY);
 		const text = fs.readFileSync(productPath, 'utf8');
@@ -168,7 +171,7 @@ test('syncChecksum preserves product.json 2-space indentation', () => {
 });
 
 test('isPatched reflects both HTML marker and external script existence', () => {
-	withStateFile(() => {
+	withStateDir(() => {
 		const { app, wbPath } = makeApp();
 		assert.strictEqual(patching.isPatched(app), false);
 		patching.patch(app, SCRIPT_BODY);
@@ -184,7 +187,7 @@ test('isPatched reflects both HTML marker and external script existence', () => 
 });
 
 test('foreign inline scripts survive, ours do not', () => {
-	withStateFile(() => {
+	withStateDir(() => {
 		const foreign = '<script>/* someone else */ var keep = 1;</script>';
 		const legacy = `<script>// ${patching.SENTINEL}\nvar ours = 1;</script>`;
 		const html = SAMPLE_HTML.replace('</body>', `${foreign}${legacy}</body>`);
@@ -199,7 +202,7 @@ test('foreign inline scripts survive, ours do not', () => {
 });
 
 test('patch reports unavailable when there is no workbench.html', () => {
-	withStateFile(() => {
+	withStateDir(() => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'springy-empty-'));
 		const app = path.join(root, 'app');
 		fs.mkdirSync(app, { recursive: true });
@@ -210,7 +213,7 @@ test('patch reports unavailable when there is no workbench.html', () => {
 });
 
 test('removePristine deletes the backup', () => {
-	withStateFile(() => {
+	withStateDir(() => {
 		const { app, wbPath } = makeApp();
 		patching.patch(app, SCRIPT_BODY);
 		const backup = wbPath + patching.PRISTINE_SUFFIX;
@@ -227,7 +230,7 @@ test('appRootFromExecPath finds Windows hash, macOS .app, Helper, and Linux bin 
 	fs.mkdirSync(winApp, { recursive: true });
 	fs.writeFileSync(path.join(winApp, 'product.json'), '{}');
 	fs.writeFileSync(path.join(winInstall, 'Code.exe'), '');
-	assert.strictEqual(path.resolve(patching.appRootFromExecPath(path.join(winInstall, 'Code.exe'))), path.resolve(winApp));
+	assert.ok(samePhysicalPath(patching.appRootFromExecPath(path.join(winInstall, 'Code.exe')), winApp));
 
 	// macOS .app/Contents/MacOS/Electron and Frameworks helper
 	const macInstall = fs.mkdtempSync(path.join(os.tmpdir(), 'springy-mac-'));
@@ -241,8 +244,8 @@ test('appRootFromExecPath finds Windows hash, macOS .app, Helper, and Linux bin 
 	fs.writeFileSync(path.join(macApp, 'product.json'), '{}');
 	fs.writeFileSync(macExe, '');
 	fs.writeFileSync(macHelper, '');
-	assert.strictEqual(path.resolve(patching.appRootFromExecPath(macExe)), path.resolve(macApp));
-	assert.strictEqual(path.resolve(patching.appRootFromExecPath(macHelper)), path.resolve(macApp));
+	assert.ok(samePhysicalPath(patching.appRootFromExecPath(macExe), macApp));
+	assert.ok(samePhysicalPath(patching.appRootFromExecPath(macHelper), macApp));
 
 	// Linux bin/code
 	const linuxInstall = fs.mkdtempSync(path.join(os.tmpdir(), 'springy-linux-'));
@@ -252,34 +255,34 @@ test('appRootFromExecPath finds Windows hash, macOS .app, Helper, and Linux bin 
 	fs.mkdirSync(path.dirname(linuxBin), { recursive: true });
 	fs.writeFileSync(path.join(linuxApp, 'product.json'), '{}');
 	fs.writeFileSync(linuxBin, '');
-	assert.strictEqual(path.resolve(patching.appRootFromExecPath(linuxBin)), path.resolve(linuxApp));
+	assert.ok(samePhysicalPath(patching.appRootFromExecPath(linuxBin), linuxApp));
 
 	assert.strictEqual(patching.appRootFromExecPath(path.join(winInstall, 'missing', 'Code.exe')), null);
 	assert.strictEqual(patching.appRootFromExecPath(''), null);
 });
 
 test('state file lifecycle and uninstall.js fallback cleanup', () => {
-	withStateFile((stateFile) => {
+	withStateDir((stateDir) => {
 		const { app, wbPath } = makeApp();
 		patching.patch(app, SCRIPT_BODY);
-		assert.deepStrictEqual(patching.loadRecordedAppRoots(), [path.resolve(app)]);
-		assert.ok(fs.existsSync(stateFile));
+		assert.strictEqual(patching.loadRecordedAppRoot(), path.resolve(app));
+		assert.ok(fs.existsSync(patching.stateFileFor()));
 
 		execFileSync(process.execPath, [path.join(__dirname, '..', 'uninstall.js')], {
-			env: { ...process.env, SPRINGY_STATE_FILE: stateFile, SPRINGY_APP_ROOT: '' },
+			env: { ...process.env, SPRINGY_STATE_DIR: stateDir, SPRINGY_APP_ROOT: '' },
 		});
 
 		assert.strictEqual(patching.isPatched(app), false, 'unpatched via state file fallback');
 		assert.ok(!fs.existsSync(patching.scriptPathFor(wbPath)), 'external script cleaned up');
 		assert.ok(!fs.existsSync(patching.pristinePath(wbPath)), 'pristine backup cleaned up');
 		assert.strictEqual(fs.readFileSync(wbPath, 'utf8'), SAMPLE_HTML, 'original bytes restored');
-		assert.deepStrictEqual(patching.loadRecordedAppRoots(), [], 'state entry removed');
-		assert.ok(!fs.existsSync(stateFile), 'empty state file removed');
+		assert.strictEqual(patching.loadRecordedAppRoot(), null, 'state entry removed');
+		assert.ok(!fs.existsSync(stateDir), 'empty state directory removed');
 	});
 });
 
 test('flush-safe layout: electron-sandbox installs are patched too', () => {
-	withStateFile(() => {
+	withStateDir(() => {
 		const { app } = makeApp();
 		const sandboxDir = path.join(app, 'out', 'vs', 'code', 'electron-sandbox', 'workbench');
 		fs.mkdirSync(sandboxDir, { recursive: true });
@@ -287,13 +290,13 @@ test('flush-safe layout: electron-sandbox installs are patched too', () => {
 		fs.writeFileSync(sandboxPath, SAMPLE_HTML);
 
 		patching.patch(app, SCRIPT_BODY);
-		assert.ok(fs.readFileSync(sandboxPath, 'utf8').includes(`<script src="./${patching.SCRIPT_FILENAME}"></script>`), 'sandbox layout patched');
+		assert.ok(fs.readFileSync(sandboxPath, 'utf8').includes(patching.EXTERNAL_TAG), 'sandbox layout patched');
 		assert.ok(fs.existsSync(patching.scriptPathFor(sandboxPath)), 'sandbox script written');
 	});
 });
 
 test('patch keeps the sentinel even when the caller forgets it', () => {
-	withStateFile(() => {
+	withStateDir(() => {
 		const { app, wbPath } = makeApp();
 		assert.strictEqual(patching.patch(app, 'var bare = 1;'), 'patched');
 		const scriptBody = fs.readFileSync(patching.scriptPathFor(wbPath), 'utf8');
@@ -306,7 +309,7 @@ test('patch keeps the sentinel even when the caller forgets it', () => {
 });
 
 test('updating script on already-external patch preserves third-party HTML modifications', () => {
-	withStateFile(() => {
+	withStateDir(() => {
 		const { app, wbPath } = makeApp();
 		patching.patch(app, SCRIPT_BODY);
 		const patchedHtml = fs.readFileSync(wbPath, 'utf8');
@@ -322,7 +325,7 @@ test('updating script on already-external patch preserves third-party HTML modif
 });
 
 test('isPatched requires every workbench candidate to be patched', () => {
-	withStateFile(() => {
+	withStateDir(() => {
 		const { app } = makeApp();
 		const sandboxDir = path.join(app, 'out', 'vs', 'code', 'electron-sandbox', 'workbench');
 		fs.mkdirSync(sandboxDir, { recursive: true });
@@ -332,7 +335,6 @@ test('isPatched requires every workbench candidate to be patched', () => {
 		patching.patch(app, SCRIPT_BODY);
 		assert.strictEqual(patching.isPatched(app), true, 'both candidates patched');
 
-		// Simulate updater replacing only the sandbox workbench
 		fs.writeFileSync(sandboxPath, SAMPLE_HTML);
 		assert.strictEqual(patching.isPatched(app), false, 'partially unpatched install returns false');
 
@@ -341,8 +343,22 @@ test('isPatched requires every workbench candidate to be patched', () => {
 	});
 });
 
+test('patch refuses to overwrite a foreign springy-cursor.js lacking the sentinel', () => {
+	withStateDir(() => {
+		const { app, wbPath } = makeApp();
+		const foreignScript = '/* THIRD PARTY SCRIPT - NOT OURS */';
+		fs.writeFileSync(patching.scriptPathFor(wbPath), foreignScript);
+
+		const res = patching.patch(app, SCRIPT_BODY);
+
+		assert.strictEqual(res, 'unwritable', 'refuses to clobber foreign sidecar');
+		assert.strictEqual(fs.readFileSync(patching.scriptPathFor(wbPath), 'utf8'), foreignScript, 'foreign script untouched');
+		assert.strictEqual(fs.readFileSync(wbPath, 'utf8'), SAMPLE_HTML, 'workbench.html untouched');
+	});
+});
+
 test('unpatch does not delete a foreign springy-cursor.js lacking the sentinel', () => {
-	withStateFile(() => {
+	withStateDir(() => {
 		const { app, wbPath } = makeApp();
 		const foreignScript = '/* someone else owns this file */';
 		fs.writeFileSync(patching.scriptPathFor(wbPath), foreignScript);
@@ -353,43 +369,96 @@ test('unpatch does not delete a foreign springy-cursor.js lacking the sentinel',
 	});
 });
 
-test('state file isolates entries by extension owner key', () => {
-	withStateFile(() => {
+test('state directory isolates entries in separate files per owner key', () => {
+	withStateDir((stateDir) => {
 		const appA = makeApp().app;
 		const appB = makeApp().app;
-		const ownerA = '/ext/vscode/springy-cursor';
-		const ownerB = '/ext/cursor/springy-cursor';
+		const ownerA = path.resolve('/ext/vscode/extensions');
+		const ownerB = path.resolve('/ext/cursor/extensions');
 
 		patching.recordAppRoot(appA, ownerA);
 		patching.recordAppRoot(appB, ownerB);
 
+		assert.notStrictEqual(patching.stateFileFor(ownerA), patching.stateFileFor(ownerB), 'distinct state files');
 		assert.strictEqual(patching.loadRecordedAppRoot(ownerA), path.resolve(appA));
 		assert.strictEqual(patching.loadRecordedAppRoot(ownerB), path.resolve(appB));
 
 		patching.forgetAppRoot(appA, ownerA);
 		assert.strictEqual(patching.loadRecordedAppRoot(ownerA), null, 'ownerA entry removed');
 		assert.strictEqual(patching.loadRecordedAppRoot(ownerB), path.resolve(appB), 'ownerB entry preserved');
+		assert.ok(fs.existsSync(stateDir), 'state dir kept while ownerB remains');
+
+		patching.forgetAppRoot(appB, ownerB);
+		assert.ok(!fs.existsSync(stateDir), 'empty state dir cleaned up');
 	});
 });
 
-test('uninstall.js keeps pristine backup and state entry when unpatch fails with unwritable', (t) => {
-	if (typeof process.getuid === 'function' && process.getuid() === 0) {
-		t.skip('running as root ignores chmod read-only bits');
+test('patch returns unwritable without throwing when workbench.html cannot be read (cross-platform)', () => {
+	withStateDir(() => {
+		const { app, wbPath } = makeApp();
+		// Replace workbench.html with a directory so readFileSync fails with EISDIR on every OS.
+		fs.unlinkSync(wbPath);
+		fs.mkdirSync(wbPath);
+
+		assert.strictEqual(patching.patch(app, SCRIPT_BODY), 'unwritable');
+	});
+});
+
+test('uninstall.js keeps pristine backup and state entry on EISDIR failure (cross-platform)', () => {
+	withStateDir((stateDir) => {
+		const { app, wbPath } = makeApp();
+		patching.patch(app, SCRIPT_BODY);
+		const backup = patching.pristinePath(wbPath);
+		assert.ok(fs.existsSync(backup));
+		assert.strictEqual(patching.loadRecordedAppRoot(), path.resolve(app));
+
+		// Replace workbench.html with a directory so unpatch fails on every OS including Windows.
+		fs.unlinkSync(wbPath);
+		fs.mkdirSync(wbPath);
+
+		execFileSync(process.execPath, [path.join(__dirname, '..', 'uninstall.js')], {
+			env: { ...process.env, SPRINGY_STATE_DIR: stateDir, SPRINGY_APP_ROOT: '' },
+		});
+
+		assert.ok(fs.existsSync(backup), 'pristine backup retained on read failure');
+		assert.strictEqual(patching.loadRecordedAppRoot(), path.resolve(app), 'state entry retained on read failure');
+	});
+});
+
+test('patch returns unwritable without throwing when ensurePristine cannot write (POSIX)', (t) => {
+	if (process.platform === 'win32' || (typeof process.getuid === 'function' && process.getuid() === 0)) {
+		t.skip('chmod read-only test requires non-root POSIX');
 		return;
 	}
-	withStateFile((stateFile) => {
+	withStateDir(() => {
+		const { app, wbPath } = makeApp();
+		const wbDir = path.dirname(wbPath);
+		fs.chmodSync(wbDir, 0o555);
+		try {
+			assert.strictEqual(patching.patch(app, SCRIPT_BODY), 'unwritable');
+		} finally {
+			fs.chmodSync(wbDir, 0o755);
+		}
+	});
+});
+
+test('uninstall.js keeps pristine backup and state entry when unpatch fails with unwritable (POSIX)', (t) => {
+	if (process.platform === 'win32' || (typeof process.getuid === 'function' && process.getuid() === 0)) {
+		t.skip('chmod read-only test requires non-root POSIX');
+		return;
+	}
+	withStateDir((stateDir) => {
 		const { app, wbPath } = makeApp();
 		patching.patch(app, SCRIPT_BODY);
 		const wbDir = path.dirname(wbPath);
 		const backup = patching.pristinePath(wbPath);
 		assert.ok(fs.existsSync(backup));
-		assert.ok(fs.existsSync(stateFile));
+		assert.ok(fs.existsSync(patching.stateFileFor()));
 
-		// Make workbench directory read-only so unlinking sidecar and writing HTML fail
 		fs.chmodSync(wbDir, 0o555);
 		try {
 			execFileSync(process.execPath, [path.join(__dirname, '..', 'uninstall.js')], {
-				env: { ...process.env, SPRINGY_STATE_FILE: stateFile, SPRINGY_APP_ROOT: '' },
+				env: { ...process.env, SPRINGY_STATE_DIR: stateDir, SPRINGY_APP_ROOT: '' },
 			});
 			assert.ok(fs.existsSync(backup), 'pristine backup retained on unwritable failure');
 			assert.strictEqual(patching.loadRecordedAppRoot(), path.resolve(app), 'state entry retained on unwritable failure');

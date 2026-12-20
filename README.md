@@ -45,7 +45,8 @@ VS Code gives extensions no access to the workbench DOM, so the runtime has to b
   (`SPRINGY-CURSOR-START` / `END`) loads `<script src="./springy-cursor.js"></script>`. Because `script-src 'self'`
   allows same-origin scripts, VS Code's native `Content-Security-Policy` stays completely intact.
 - The original file is kept as `workbench.html.springy-pristine`. Upgrading from an older inline-patched release
-  automatically restores the original CSP and switches to the external script.
+  restores the pristine HTML (including CSP) when that backup exists and no `VSCODE-CUSTOM-CSS-START` block is
+  present; otherwise it strips the old inline block and switches to the external script.
 - Changing a setting rewrites only `springy-cursor.js`; `workbench.html` and `product.json` are not touched again.
 - After `workbench.html` is patched, only the matching `sha256` entry is updated in place in `product.json` (preserving
   the file's formatting), so VS Code does **not** complain that "your Code installation appears to be corrupt".

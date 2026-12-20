@@ -108,7 +108,7 @@ test('buildRuntimeSettings honors presets, custom overrides, and hideNativeCurso
 });
 
 test('normalizeColorCss accepts all standard CSS color forms and falls back safely', () => {
-	const { normalizeColorCss, resolveColor } = loadRuntime();
+	const { normalizeColorCss } = loadRuntime();
 
 	assert.strictEqual(normalizeColorCss('#f0a'), '#f0a');
 	assert.strictEqual(normalizeColorCss('#0f08'), '#0f08');
@@ -127,7 +127,4 @@ test('normalizeColorCss accepts all standard CSS color forms and falls back safe
 	assert.strictEqual(normalizeColorCss('12345'), '#FFC0CB');
 	assert.strictEqual(normalizeColorCss('#1234567'), '#FFC0CB');
 	assert.strictEqual(normalizeColorCss('rgb(1,2,3); background:red'), '#FFC0CB');
-
-	assert.deepStrictEqual(resolveColor('#0f08'), { r: 0, g: 255, b: 0, a: 136 });
-	assert.deepStrictEqual(resolveColor('#12345'), { r: 255, g: 192, b: 203, a: 255 });
 });
