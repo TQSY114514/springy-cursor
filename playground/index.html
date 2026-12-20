@@ -159,6 +159,7 @@
 		<label><input type="checkbox" id="chk-theme-color" /> 主题色</label>
 		<label><input type="checkbox" id="chk-typing" checked /> 打字拖尾</label>
 		<label><input type="checkbox" id="chk-selection" checked /> 选区拖尾</label>
+		<label><input type="checkbox" id="chk-hide-native" checked /> 隐藏原生光标</label>
 		<div class="metrics">
 			<span id="metric-raf">rAF: 0</span>
 			<span id="metric-dpr">DPR: 1</span>
@@ -393,6 +394,18 @@
 					});
 					updateMetricsDisplay(
 						`Selection trail: ${e.target.checked ? "ON" : "OFF"}`
+					);
+				});
+
+			// 隐藏原生光标开关
+			document
+				.getElementById("chk-hide-native")
+				.addEventListener("change", (e) => {
+					window.__springyCursor.updateConfig({
+						hideNativeCursor: e.target.checked,
+					});
+					updateMetricsDisplay(
+						`Hide native: ${e.target.checked ? "ON" : "OFF"}`
 					);
 				});
 

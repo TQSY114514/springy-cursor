@@ -41,15 +41,19 @@ settings live in VS Code instead of a JS file inside the extension folder.
 VS Code gives extensions no access to the workbench DOM, so the runtime has to be injected into
 `workbench.html` in the installation directory. This extension does that itself:
 
-- The injected code sits in a marked block (`SPRINGY-CURSOR-START` / `END`) with the script inlined, and the
-  original file is kept as `workbench.html.springy-pristine`.
-- After every patch the matching `sha256` entry for `workbench.html` is rewritten in `product.json`, so VS Code
-  does **not** complain that "your Code installation appears to be corrupt".
-- A VS Code update replaces the install directory and resets `workbench.html`; the extension notices on startup and
-  re-applies the patch, so you only reload the window once.
+- The runtime is written alongside `workbench.html` as `springy-cursor.js`, and a marked external same-origin tag
+  (`SPRINGY-CURSOR-START` / `END`) loads `<script src="./springy-cursor.js"></script>`. Because `script-src 'self'`
+  allows same-origin scripts, VS Code's native `Content-Security-Policy` stays completely intact.
+- The original file is kept as `workbench.html.springy-pristine`. Upgrading from an older inline-patched release
+  automatically restores the original CSP and switches to the external script.
+- Changing a setting rewrites only `springy-cursor.js`; `workbench.html` and `product.json` are not touched again.
+- After `workbench.html` is patched, only the matching `sha256` entry is updated in place in `product.json` (preserving
+  the file's formatting), so VS Code does **not** complain that "your Code installation appears to be corrupt".
+- A VS Code update replaces the install directory and resets `workbench.html`; the extension notices on startup (and
+  via a short delayed recheck for background updaters) and re-applies the patch, so you only reload the window once.
 - It works in Restricted Mode (untrusted windows) — it only touches the local editor UI, never workspace contents.
-- `Disable Cursor Trail` restores the original file byte for byte (CSP included); uninstalling the extension does the
-  same cleanup automatically.
+- `Disable Cursor Trail` restores the original file byte for byte and removes `springy-cursor.js`; uninstalling the
+  extension does the same cleanup automatically across Windows, Linux, and macOS.
 
 ## Settings
 
@@ -58,7 +62,7 @@ Search for `springyCursor` in Settings, then reload the window when prompted.
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
 | `springyCursor.autoEnable` | boolean | `true` | Patch automatically on first start and after a VS Code update |
-| `springyCursor.color` | string | `""` | Trail color. Empty (the default) follows `--vscode-editorCursor-foreground`, re-read every frame so theme changes apply live. Set e.g. `#FFC0CB` if you want the pink from the icon |
+| `springyCursor.color` | string | `""` | Trail color. Empty (the default) follows `--vscode-editorCursor-foreground`, refreshed on theme changes and supporting any valid CSS color |
 | `springyCursor.opacity` | number | `1` | Trail opacity (0–1) |
 | `springyCursor.glow` | boolean | `true` | Draw a glow around the trail |
 | `springyCursor.glowBlur` | number | `0.5` | Glow blur radius as a multiple of the cursor size |
@@ -69,12 +73,13 @@ Search for `springyCursor` in Settings, then reload the window when prompted.
 | `springyCursor.animateOnSelection` | boolean | `true` | Animate while selecting text |
 | `springyCursor.rankTrailFactors` | number[] | `[1, 0.9, 0.5, 0.3]` | Per-corner duration multipliers, most trailing first |
 | `springyCursor.hardSnap` | boolean | `true` | Snap leading corners quickly for the elastic stretch |
-| `springyCursor.leadingSnapFactor` | number | `0.1` | Animation-length multiplier for leading corners |
+| `springyCursor.leadingSnapFactor` | number | `0.16` | Animation-length multiplier for leading corners (set to `0` for instant zero-lag leading snap) |
 | `springyCursor.leadingSnapThreshold` | number | `0.5` | Direction alignment above which a corner counts as leading |
+| `springyCursor.hideNativeCursor` | boolean | `true` | Hide the native cursor in the active editor while the trail animates (set to `false` to keep the native cursor visible under the trail) |
 
 ## Limitations
 
-- Changing a setting needs one window reload, because the script is inlined into `workbench.html`.
+- Changing a setting needs one window reload, because `springy-cursor.js` runs in the workbench page.
 - The VS Code installation directory has to be writable. Installs under `C:\Program Files` need elevation; if the
   checksum cannot be rewritten the "installation appears to be corrupt" notice stays and can be silenced with
   *Don't Show Again*.
@@ -83,9 +88,9 @@ Search for `springyCursor` in Settings, then reload the window when prompted.
 
 Neovide / Zed 风格的光标拖尾扩展，用四角阻尼弹簧驱动光标块，附带拖尾与发光。空闲时完全停止 `requestAnimationFrame`，跟随 HiDPI，绘制裁剪在编辑器内，支持多光标与分屏。
 
-**安装**：从 Marketplace 安装（不需要额外插件）→ 首次启动自动完成注入 → 按提示点一次 `Reload Window`。
+**安装**：从 Marketplace 安装（不需要额外插件）→ 首次启动自动写入同源外链脚本 `springy-cursor.js`（**完整保留 VS Code 原生 CSP**）→ 按提示点一次 `Reload Window`。
 
-**注意**：改设置需要重载一次窗口；VS Code 升级后扩展会自动补回注入，无需手动操作；`Disable Cursor Trail` 会把 `workbench.html` 按原始字节还原，卸载扩展时也会自动清理。
+**注意**：改设置只需覆写 `springy-cursor.js`（不再修改 `workbench.html` 与 `product.json`）并重载一次窗口；VS Code 升级后扩展会自动补回注入（含后台更新竞态延时复核），无需手动操作；`Disable Cursor Trail` 会把 `workbench.html` 按原始字节还原并删除 `springy-cursor.js`，卸载扩展时也会跨平台自动清理。
 
 ## License
 

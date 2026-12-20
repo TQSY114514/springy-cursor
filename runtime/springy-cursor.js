@@ -1,11 +1,15 @@
 // springy-cursor.js — 基于 LengineerC / 30d98f9b2 的 Neovide-Cursor (MIT)
 (() => {
-if (window.__springyCursor) return;
+if (typeof window !== "undefined" && window.__springyCursor) return;
 
 // 由扩展在生成注入脚本时替换为 `const CONFIG = {...};`（来自 springyCursor.* 设置）
 /*__SPRINGY_CONFIG__*/
 const initialCfg =
-	typeof CONFIG !== "undefined" ? CONFIG : window.SPRINGY_CONFIG || {};
+	typeof CONFIG !== "undefined"
+		? CONFIG
+		: typeof window !== "undefined"
+			? window.SPRINGY_CONFIG || {}
+			: {};
 
 // 前端吸附时长 = 基础时长 × leadingSnapFactor（neovide / subtle 的取值约等于原版固定的 20ms / 15ms）
 const PRESETS = {
@@ -41,7 +45,7 @@ const maxTrailDistanceFactor = 100;
 const cursorDisappearDelay = 50;
 const cursorFadeOutDuration = 0.075;
 const canvasFadeTransitionCss = `opacity ${cursorFadeOutDuration}s ease-out`;
-const ACTIVE_BODY_CLASS = "springy-cursor-active";
+const ACTIVE_EDITOR_CLASS = "springy-cursor-active";
 // Remembered while following the theme cursor colour (settings.color === "").
 let colorHost = null;
 let lastThemeColor = "";
@@ -80,6 +84,7 @@ function buildRuntimeSettings(raw) {
 		hardSnap: pick("hardSnap"),
 		leadingSnapFactor: pick("leadingSnapFactor"),
 		leadingSnapThreshold: pick("leadingSnapThreshold"),
+		hideNativeCursor: raw.hideNativeCursor ?? true,
 	};
 }
 
@@ -121,6 +126,26 @@ const resolveColor = (input) => {
 		b: parseInt(h.slice(4, 6), 16) >> 0,
 		a: parseInt(h.slice(6, 8), 16) >> 0,
 	};
+};
+
+const normalizeColorCss = (input) => {
+	const s = (typeof input === "string" ? input : "").trim();
+	if (!s) return "#FFC0CB";
+	if (/^[0-9a-fA-F]{3}([0-9a-fA-F]{3})?([0-9a-fA-F]{2})?$/.test(s)) {
+		return `#${s}`;
+	}
+	if (s.startsWith("#")) {
+		return /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?([0-9a-fA-F]{2})?$/.test(s)
+			? s
+			: "#FFC0CB";
+	}
+	if (/^[a-zA-Z]+$/.test(s)) {
+		return s;
+	}
+	if (/^(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^;{}]+\)$/i.test(s)) {
+		return s;
+	}
+	return "#FFC0CB";
 };
 
 const rgbaToCss = ({ r, g, b, a }) => `rgba(${r}, ${g}, ${b}, ${a / 255})`;
@@ -422,6 +447,9 @@ class Cursor {
 			ctx.lineTo(this.corners[i].cp.x, this.corners[i].cp.y);
 		}
 		ctx.closePath();
+		if (settings.opacity < 1) {
+			ctx.globalAlpha = clamp(settings.opacity, 0, 1);
+		}
 		ctx.fillStyle = colorCss;
 		if (settings.glow && shadowColorCss) {
 			ctx.shadowColor = shadowColorCss;
@@ -443,6 +471,7 @@ class Manager {
 		this.observedLayers = new WeakSet();
 		this.observedLinesContents = new WeakSet();
 		this.activeEditor = null;
+		this.hiddenEditor = null;
 		this.rafId = null;
 		this.fadeTimer = null;
 		this.lastFrameTime = 0;
@@ -451,14 +480,19 @@ class Manager {
 		this.viewportHeight = 0;
 		this.dprMediaQuery = null;
 		this.onDprChange = null;
-		this.finalColorCss = "rgba(255, 192, 203, 1)";
-		this.shadowColorCss = "rgba(255, 192, 203, 1)";
+		this.colorDirty = true;
+		this.observedThemeHost = null;
+		this.pendingScanRoots = new Set();
+		this.scanTimer = null;
+		this.finalColorCss = "#FFC0CB";
+		this.shadowColorCss = "#FFC0CB";
 
 		this.canvas = document.createElement("canvas");
 		this.ctx = this.canvas.getContext("2d");
 		this.boundLoop = this.loop.bind(this);
 
 		this.refreshColors(null);
+		this.colorDirty = false;
 		this.init();
 	}
 
@@ -466,7 +500,13 @@ class Manager {
 		const merged = { ...initialCfg, ...(window.SPRINGY_CONFIG || {}), ...partial };
 		window.SPRINGY_CONFIG = merged;
 		settings = buildRuntimeSettings(merged);
+		this.colorDirty = true;
 		this.refreshColors(this.activeEditor);
+		this.colorDirty = false;
+		if (!settings.hideNativeCursor && this.hiddenEditor) {
+			this.hiddenEditor.classList.remove(ACTIVE_EDITOR_CLASS);
+			this.hiddenEditor = null;
+		}
 	}
 
 	get settings() {
@@ -478,7 +518,7 @@ class Manager {
 		if (!rawColor) {
 			// The theme publishes --vscode-editorCursor-foreground on the workbench
 			// element, not on :root, so walk out from the editor instead of guessing a
-			// single host. Remember the host that worked: this runs every frame.
+			// single host. Remember the host that worked so theme changes stay cheap.
 			const hosts = [editorEl, colorHost, document.querySelector(".monaco-workbench"), document.body, document.documentElement];
 			for (const host of hosts) {
 				if (!host) continue;
@@ -496,14 +536,22 @@ class Manager {
 			// colour instead of flashing the default pink.
 			if (!rawColor) rawColor = lastThemeColor;
 		}
-		const colorObj = resolveColor(rawColor || "#FFC0CB");
-		this.finalColorCss = rgbaToCss({
-			...colorObj,
-			a: (colorObj.a * settings.opacity) >> 0,
-		});
+		this.finalColorCss = normalizeColorCss(rawColor || "#FFC0CB");
 		this.shadowColorCss = settings.glow ? this.finalColorCss : null;
 	}
 
+	ensureThemeObserver() {
+		if (!this.themeObserver) return;
+		const workbench = document.querySelector(".monaco-workbench");
+		if (workbench && workbench !== this.observedThemeHost) {
+			this.observedThemeHost = workbench;
+			this.themeObserver.observe(workbench, {
+				attributes: true,
+				attributeFilter: ["class", "style"],
+			});
+			this.colorDirty = true;
+		}
+	}
 
 	init() {
 		const style = document.createElement("style");
@@ -514,7 +562,7 @@ class Manager {
 			.cursor-trail {
 				opacity: 0 !important;
 			}
-			body.${ACTIVE_BODY_CLASS} .monaco-editor .cursor {
+			.monaco-editor.${ACTIVE_EDITOR_CLASS} .cursor {
 				opacity: 0 !important;
 			}
 		`;
@@ -541,6 +589,15 @@ class Manager {
 		this.treeObserver = new MutationObserver((mutations) =>
 			this.onTreeMutations(mutations)
 		);
+		this.themeObserver = new MutationObserver(() => {
+			this.colorDirty = true;
+		});
+
+		this.themeObserver.observe(document.body, {
+			attributes: true,
+			attributeFilter: ["class", "style"],
+		});
+		this.ensureThemeObserver();
 
 		this.treeObserver.observe(document.body, {
 			childList: true,
@@ -667,6 +724,10 @@ class Manager {
 	}
 
 	setActiveEditor(editor) {
+		if (this.hiddenEditor && this.hiddenEditor !== editor) {
+			this.hiddenEditor.classList.remove(ACTIVE_EDITOR_CLASS);
+			this.hiddenEditor = null;
+		}
 		if (this.activeEditor && this.activeEditor !== editor) {
 			for (const d of this.cursors.values()) {
 				if (d.editor !== editor) {
@@ -681,6 +742,7 @@ class Manager {
 	}
 
 	onEditorFocusSwitch(newEditor) {
+		this.colorDirty = true;
 		if (globalCursorState.lastX === null) {
 			this.setActiveEditor(newEditor);
 			return;
@@ -704,16 +766,35 @@ class Manager {
 		}
 	}
 
+	scheduleTreeScan() {
+		if (this.scanTimer !== null) return;
+		this.scanTimer = setTimeout(() => {
+			this.scanTimer = null;
+			this.ensureThemeObserver();
+			const roots = Array.from(this.pendingScanRoots);
+			this.pendingScanRoots.clear();
+			for (const root of roots) {
+				if (root.isConnected) {
+					this.scanEditors(root);
+				}
+			}
+		}, 50);
+	}
+
 	onTreeMutations(mutations) {
 		let shouldSchedule = false;
 		let hasRemovals = false;
+		let queuedScan = false;
 		for (const m of mutations) {
 			const target = m.target;
 			if (
 				target.nodeType === 1 &&
 				(target.classList.contains("view-lines") ||
 					target.closest?.(".view-lines") ||
-					target.closest?.(".minimap"))
+					target.closest?.(".minimap") ||
+					target.closest?.(".xterm") ||
+					target.closest?.(".monaco-list-rows") ||
+					target.closest?.(".notifications-toasts"))
 			) {
 				continue;
 			}
@@ -725,10 +806,12 @@ class Manager {
 					}
 				} else if (
 					node.classList.contains("cursors-layer") ||
-					node.classList.contains("monaco-editor") ||
-					node.querySelector?.(".cursors-layer")
+					node.classList.contains("monaco-editor")
 				) {
 					this.scanEditors(node);
+				} else if (node.childElementCount > 0) {
+					this.pendingScanRoots.add(node);
+					queuedScan = true;
 				}
 			}
 			for (const node of m.removedNodes) {
@@ -737,6 +820,9 @@ class Manager {
 					break;
 				}
 			}
+		}
+		if (queuedScan) {
+			this.scheduleTreeScan();
 		}
 		if (hasRemovals) {
 			for (const [el] of this.cursors) {
@@ -815,11 +901,24 @@ class Manager {
 		}
 		this.canvas.style.transition = "none";
 		this.canvas.style.opacity = "1";
-		document.body.classList.add(ACTIVE_BODY_CLASS);
+		if (this.hiddenEditor && this.hiddenEditor !== this.activeEditor) {
+			this.hiddenEditor.classList.remove(ACTIVE_EDITOR_CLASS);
+			this.hiddenEditor = null;
+		}
+		if (settings.hideNativeCursor && this.activeEditor) {
+			this.activeEditor.classList.add(ACTIVE_EDITOR_CLASS);
+			this.hiddenEditor = this.activeEditor;
+		} else if (!settings.hideNativeCursor && this.hiddenEditor) {
+			this.hiddenEditor.classList.remove(ACTIVE_EDITOR_CLASS);
+			this.hiddenEditor = null;
+		}
 	}
 
 	revealNativeAndFadeCanvas() {
-		document.body.classList.remove(ACTIVE_BODY_CLASS);
+		if (this.hiddenEditor) {
+			this.hiddenEditor.classList.remove(ACTIVE_EDITOR_CLASS);
+			this.hiddenEditor = null;
+		}
 		if (this.canvas.style.opacity === "1" && this.fadeTimer === null) {
 			this.fadeTimer = setTimeout(() => {
 				this.fadeTimer = null;
@@ -840,8 +939,9 @@ class Manager {
 		// ====================================================================
 		// PHASE 1: 集中读布局 (Batch Read Layout)
 		// ====================================================================
-		if (!settings.color) {
+		if (this.colorDirty) {
 			this.refreshColors(this.activeEditor);
+			this.colorDirty = false;
 		}
 
 		const guardRects = new Map();
@@ -1066,10 +1166,25 @@ class Manager {
 	}
 }
 
-// Custom CSS and JS Loader 把脚本内联到 <head>，此时 document.body 还不存在
-const start = () => {
-	if (!window.__springyCursor) window.__springyCursor = new Manager();
-};
-if (document.body) start();
-else document.addEventListener("DOMContentLoaded", start, { once: true });
+// Guard browser startup so pure physics/config logic can be unit-tested in Node.
+if (typeof document !== "undefined" && typeof window !== "undefined") {
+	// 注入到 <head> 时 document.body 可能尚不存在
+	const start = () => {
+		if (!window.__springyCursor) window.__springyCursor = new Manager();
+	};
+	if (document.body) start();
+	else document.addEventListener("DOMContentLoaded", start, { once: true });
+}
+
+if (typeof module !== "undefined" && module.exports) {
+	module.exports = {
+		PRESETS,
+		buildRuntimeSettings,
+		resolveColor,
+		normalizeColorCss,
+		Spring,
+		Corner,
+		Cursor,
+	};
+}
 })();

@@ -2,12 +2,20 @@
 	"name": "springy-cursor",
 	"displayName": "Springy Cursor",
 	"description": "Neovide-like animated cursor trail for VS Code",
-	"version": "0.2.5",
+	"version": "0.3.0",
 	"publisher": "tqsy",
 	"license": "MIT",
 	"repository": {
 		"type": "git",
 		"url": "https://github.com/TQSY114514/springy-cursor.git"
+	},
+	"homepage": "https://github.com/TQSY114514/springy-cursor#readme",
+	"bugs": {
+		"url": "https://github.com/TQSY114514/springy-cursor/issues"
+	},
+	"galleryBanner": {
+		"color": "#1e1e1e",
+		"theme": "dark"
 	},
 	"engines": {
 		"vscode": "^1.85.0"
@@ -146,9 +154,9 @@
 				"springyCursor.leadingSnapFactor": {
 					"type": "number",
 					"default": 0.16,
-					"minimum": 0.01,
+					"minimum": 0,
 					"maximum": 1,
-					"description": "Animation length multiplier for leading corners when hardSnap is enabled. Only used when preset is \"custom\"."
+					"description": "Animation length multiplier for leading corners when hardSnap is enabled. Set to 0 to snap leading corners immediately with zero lag. Only used when preset is \"custom\"."
 				},
 				"springyCursor.leadingSnapThreshold": {
 					"type": "number",
@@ -156,6 +164,11 @@
 					"minimum": 0,
 					"maximum": 1,
 					"description": "Direction alignment threshold (0 to 1) above which a corner is treated as a leading corner. Only used when preset is \"custom\"."
+				},
+				"springyCursor.hideNativeCursor": {
+					"type": "boolean",
+					"default": true,
+					"description": "Hide the native cursor in the active editor while the trail is animating. Turn off to keep the native cursor visible underneath the animated trail."
 				}
 			}
 		}
